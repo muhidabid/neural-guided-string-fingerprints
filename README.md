@@ -6,7 +6,7 @@ The original method uses mixed-integer programming (MIP) to assign characters to
 
 ## Architecture
 
-
+<img width="789" height="497" alt="image" src="https://github.com/user-attachments/assets/e2fa8a5f-17c2-41aa-b526-30a805bfaa86" />
 
 ## Approach
 
