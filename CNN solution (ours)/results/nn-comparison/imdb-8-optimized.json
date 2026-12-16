@@ -1,0 +1,27 @@
+{
+  "dataset": "imdb",
+  "variant": "imdb",
+  "database": "dbs/imdb.duckdb",
+  "bits": 8,
+  "kind": "optimized",
+  "config": "results/title-title/results_config_title-title_1-words-title-title-block-0-title-title-queries.json",
+  "config_sha256": "190b5cc9972f5f6e5800a17fe0ad4e53b50a116eea1e4fc28207fd9b595b4db2",
+  "model": "imdb-8-model.json",
+  "rows": 2373237,
+  "training_rows": 50,
+  "seen_queries": 20,
+  "unseen_queries": 280,
+  "elapsed_seconds": 28.59699791699677,
+  "result": {
+    "seen": {
+      "false_positives": 5735510,
+      "negatives": 46141668,
+      "fpr": 0.12430218170699854
+    },
+    "unseen": {
+      "false_positives": 211489352,
+      "negatives": 645777356,
+      "fpr": 0.32749576930040264
+    }
+  }
+}

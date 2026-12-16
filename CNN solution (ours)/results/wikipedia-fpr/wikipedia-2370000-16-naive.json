@@ -1,0 +1,21 @@
+{
+  "bits": 16,
+  "kind": "naive",
+  "database": "dbs/wikipedia-2370000.duckdb",
+  "config": "results/wikipedia-title/results_config_wikipedia-title_6-words-wikipedia-title-block-0-wikipedia-title-queries.json",
+  "train_words": 50,
+  "all_words": 65536,
+  "train_queries": 20,
+  "test_queries": 280,
+  "elapsed_seconds": 32.48835548599891,
+  "result": {
+    "index": null,
+    "timestamp": null,
+    "solution_value": null,
+    "train-fpr": 0.33938100320170755,
+    "val-fpr": 0.2828788373876162,
+    "test-fpr": 0.2907251370392277,
+    "table-val-fpr": 0.2828313740751675,
+    "table-test-fpr": 0.29075416813837596
+  }
+}

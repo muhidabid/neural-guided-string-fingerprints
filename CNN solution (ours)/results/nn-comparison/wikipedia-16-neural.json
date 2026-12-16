@@ -1,0 +1,27 @@
+{
+  "dataset": "wikipedia",
+  "variant": "wikipedia",
+  "database": "dbs/wikipedia.duckdb",
+  "bits": 16,
+  "kind": "neural",
+  "config": "results/wikipedia-title/results_config_wikipedia-title_6-words-wikipedia-title-block-0-wikipedia-title-queries.json",
+  "config_sha256": "04daaee83fc240cd044f85d206068d6e2d8de9800b2cb3ee0dd6ecd2999d670f",
+  "model": "wikipedia-16-model.json",
+  "rows": 17801740,
+  "training_rows": 50,
+  "seen_queries": 20,
+  "unseen_queries": 280,
+  "elapsed_seconds": 211.51104773499537,
+  "result": {
+    "seen": {
+      "false_positives": 50184200,
+      "negatives": 335804030,
+      "fpr": 0.1494449009441608
+    },
+    "unseen": {
+      "false_positives": 1086863479,
+      "negatives": 4795410325,
+      "fpr": 0.22664660693034647
+    }
+  }
+}

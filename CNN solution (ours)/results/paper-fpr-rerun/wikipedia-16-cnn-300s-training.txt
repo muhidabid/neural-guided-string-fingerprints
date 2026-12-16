@@ -1,0 +1,4 @@
+wikipedia 16-bit CNN: training for up to 300s
+wikipedia 16-bit CNN: 39958 steps in 300.01s (selected step 3531)
+wikipedia 16-bit MIP+CNN: training for up to 300s
+wikipedia 16-bit MIP+CNN: 42402 steps in 300.00s (selected step 461)

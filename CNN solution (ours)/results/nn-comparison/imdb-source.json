@@ -1,0 +1,12 @@
+{
+  "source": "https://event.cwi.nl/da/job/imdb.tgz",
+  "source_last_modified": "2024-12-19T13:33:06Z",
+  "download_date": "2026-11-30",
+  "archive_bytes": 1263193115,
+  "member": "title.csv",
+  "member_bytes": 203877939,
+  "member_sha256": "663c5bc45f08440cd2e09d97f22768a82ea4f1f7a049e6b9dfc17fb7b34da0f4",
+  "title_rows": 2528312,
+  "ascii_title_rows": 2373237,
+  "loading": "title schema and CSV COPY statement from metadata/imdb/schema.sql and metadata/imdb/load.sql"
+}
