@@ -328,7 +328,7 @@ def test_convergence_behavior(words, workload):
 
   best_stats = None
   for iter in range(100):
-    curr_fprs = []
+    counts = []
 
     # Get another optimized partition.
     partition = sample_partition()
@@ -341,10 +341,11 @@ def test_convergence_behavior(words, workload):
       ret = run(words, pattern, partition=partition)
 
       # Store the FPRs.
-      curr_fprs.append(ret['FPR'])
+      counts.append(ret)
 
     # Compute summary.
-    curr_stats = summarize(curr_fprs)
+    curr_stats = summarize([r['#FPs'] / r['#Ns'] for r in counts if r['#Ns']])
+    curr_stats['avg'] = agg_info(counts)[2]
     
     # Yield only if the current stats are better
     if best_stats is None or curr_stats['avg'] < best_stats['avg']:

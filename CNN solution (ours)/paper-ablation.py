@@ -67,7 +67,7 @@ def fit_cell(output, cell, frozen, source, reuse):
     else:
         if reuse is not None and (rows, queries) == (50, 20):
             record = read_json(reuse / f'wikipedia-{bits}.json')
-            if (record['source'] != str(source.relative_to(fpr.ROOT)) or record['threads'] != 1
+            if (Path(record['source']) != source.relative_to(fpr.ROOT) or record['threads'] != 1
                     or record['time_limit_seconds'] != frozen['configuration']['gurobi_parameter']['timelimit']):
                 raise ValueError(f'Incompatible reused MIP for {label}')
         else:
@@ -119,7 +119,7 @@ def score_partitions(con, dataset, queries, mappings):
     widths = {fingerprint_key(mapping): max(mapping.values()) + 1 for mapping in mappings}
     print(f'Scoring {len(widths)} partitions on {rows} {dataset} titles', flush=True)
     counts = histograms(con.execute('SELECT word FROM words'), widths)
-    rates = {}
+    fps = {}
     for key, accepted in counts.items():
         if accepted.sum() != rows:
             raise ValueError('Incomplete fingerprint histogram')
@@ -128,12 +128,14 @@ def score_partitions(con, dataset, queries, mappings):
             pairs[:, 0] += pairs[:, 1]
         mapping = {ord(char): bit for char, bit in zip(ALPHABET, key)}
         masks = [fpr.build_fingerprint(q, mapping) for q in queries]
-        rates[key] = np.divide(accepted[masks] - pos, negatives, out=np.zeros(len(queries)), where=negatives != 0)
-    return rates
+        fps[key] = accepted[masks] - pos
+        if (fps[key] < 0).any():
+            raise ValueError('Fingerprint rejected a true match')
+    return fps, negatives
 
 
 def score(con, output, models, queries, training_queries):
-    rates = score_partitions(con, 'wikipedia', queries,
+    fps, negatives = score_partitions(con, 'wikipedia', queries,
                              (model['mapping'] for methods in models.values() for model in methods.values()))
     holdout = ~np.isin(queries, training_queries)
     tmp = output / 'fpr.csv.tmp'
@@ -144,19 +146,20 @@ def score(con, output, models, queries, training_queries):
                          'fixed_holdout_ci95_high'))
         for (r, q, b), methods in sorted(models.items()):
             seen = np.isin(queries, training_queries[:q])
-            baseline = rates[fingerprint_key(methods['MIP']['mapping'])][holdout]
+            baseline = fps[fingerprint_key(methods['MIP']['mapping'])][holdout]
             for method, model in methods.items():
-                score = rates[fingerprint_key(model['mapping'])]
-                delta = (0., 0., 0.) if method == 'MIP' else fpr.paired_interval(score[holdout] - baseline)
-                writer.writerow((r, q, b, method, score[seen].mean(), score[~seen].mean(), score.mean(),
-                                 score[holdout].mean(), *delta))
+                score = fps[fingerprint_key(model['mapping'])]
+                delta = (0., 0., 0.) if method == 'MIP' else fpr.paired_interval(score[holdout] - baseline, negatives[holdout])
+                writer.writerow((r, q, b, method, fpr.pooled(score[seen], negatives[seen]),
+                                 fpr.pooled(score[~seen], negatives[~seen]), fpr.pooled(score, negatives),
+                                 fpr.pooled(score[holdout], negatives[holdout]), *delta))
     tmp.replace(output / 'fpr.csv')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--jobs', type=mip.positive_int, default=1)
+    parser.add_argument('--jobs', type=mip.positive_int, choices=(1,), default=1)
     parser.add_argument('--reuse-mip-dir', type=Path, help='Reuse the original 50-row/20-query Gurobi runs')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)

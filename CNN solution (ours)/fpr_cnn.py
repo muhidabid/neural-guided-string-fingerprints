@@ -107,6 +107,7 @@ class TrainingResult(NamedTuple):
 def train_infix_bins(all_strings, all_queries, alphabet, num_bits,
                      character_to_bit=None, steps=300, beta=2.0, *, max_seconds=None, seed=7):
     """Train on database and seen queries only; a deadline replaces the step limit."""
+    torch.set_num_threads(1)
     start = perf_counter()
     deadline = None if max_seconds is None else start + max_seconds
     torch.manual_seed(seed)

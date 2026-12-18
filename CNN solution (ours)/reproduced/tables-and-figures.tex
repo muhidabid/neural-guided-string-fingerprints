@@ -1,0 +1,190 @@
+\documentclass{article}
+\usepackage[textwidth=365pt]{geometry}
+\usepackage{graphicx,amsmath,booktabs,float,tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\begin{document}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=4mm,
+    block/.style={
+        draw,
+        rectangle,
+        align=center,
+        minimum height=3mm,
+        inner sep=2.6pt,
+        font=\footnotesize
+    },
+    arrow/.style={-{Stealth},thick}
+]
+
+\node[block] (input)
+    {Row IDs $N_c\times L$};
+
+\node[block, below=of input] (embedding)
+    {Embedding $N_c\times L\times16$};
+
+\node[block, below=of embedding] (conv)
+    {Conv1D + ReLU: $N_c\times L\times32$};
+
+\node[block, below=of conv] (pool)
+    {Context pooling: $A\times32$};
+
+\node[block, below=of pool] (concat)
+    {Concatenate $C,\phi,g,U$: $A\times(34+n)$};
+
+\node[block, below=of concat] (dense1)
+    {Dense + ReLU: $A\times32$};
+
+\node[block, below=of dense1] (dense2)
+    {Dense: $A\times n$};
+
+\node[draw,circle,below=of dense2,inner sep=2pt] (add)
+    {$+$};
+
+\node[block, below=of add] (softmax)
+    {Softmax: $A\times n$};
+
+\node[block, left=5mm of softmax] (loss)
+    {Loss / Adam};
+
+\node[block, right=5mm of softmax] (output)
+    {Argmax and exact selection $\to h^*$};
+
+% Initial assignment
+\node[block, right=8mm of concat] (initial)
+    {Initial assignment\\$U: A\times n$};
+
+% Main forward connections
+\draw[arrow] (input) -- (embedding);
+\draw[arrow] (embedding) -- (conv);
+\draw[arrow] (conv) -- (pool);
+\draw[arrow] (pool) -- (concat);
+\draw[arrow] (concat) -- (dense1);
+\draw[arrow] (dense1) -- (dense2);
+\draw[arrow] (dense2) -- (add);
+\draw[arrow] (add) -- (softmax);
+\draw[arrow] (softmax.west) -- (loss.east);
+\draw[arrow] (softmax.east) -- (output.west);
+
+% Initial assignment and residual connection
+\draw[arrow] (initial.west) -- (concat.east);
+\draw[arrow] (initial.south) |- 
+    node[pos=0.25,right,font=\scriptsize,align=left]
+    {Residual\\connection}
+    (add.east);
+    
+% Backpropagation and parameter updates
+\coordinate (backprop) at ([xshift=-5mm]loss.west);
+
+\draw[thick,dashed] (loss.west) -- (backprop);
+
+\foreach \layer in {embedding,conv,dense1,dense2}{
+    \draw[arrow,dashed] (backprop) |- (\layer.west);
+}
+
+\end{tikzpicture}
+
+\caption{1D Convolutional Neural Network architecture. The initial assignment $U$
+is optionally included in the input features and added directly to the
+output logits through a residual connection.}
+\label{fig:arch}
+\end{figure}
+
+\begin{table}[tb]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\caption{Three-split averages of full-table 16-bit FPR (\%), pooling false positives and negatives within each split and weighting the three splits equally. Combined includes all 300 queries. $\Delta$ is the mean unseen FPR difference from round robin in percentage points; brackets show the observed split range, not a confidence interval. Bold marks the lowest mean FPR per dataset and query group.}
+\label{tab:neural-results}
+\begin{tabular}{@{}llrrlr@{}}
+\toprule
+Dataset & Method & Seen & Unseen & $\Delta$ vs.\ RR [range] & Combined \\
+\midrule
+IMDb & Round robin & 19.89 & 21.87 & \textemdash & 21.73 \\
+ & MIP (300\,s cap) & \textbf{7.04} & 20.73 & $-1.14$ [$-4.51$, $+0.74$] & 19.81 \\
+ & CNN from scratch & 11.17 & 19.85 & $-2.02$ [$-3.69$, $+0.06$] & 19.26 \\
+ & MIP+CNN & 11.18 & \textbf{19.07} & $-2.80$ [$-3.71$, $-1.62$] & \textbf{18.54} \\
+\addlinespace
+Wikipedia & Round robin & 27.82 & 29.17 & \textemdash & 29.07 \\
+ & MIP (300\,s cap) & \textbf{18.09} & 29.22 & $+0.05$ [$-2.05$, $+3.89$] & 28.47 \\
+ & CNN from scratch & 37.56 & 45.26 & $+16.10$ [$+3.56$, $+35.03$] & 44.74 \\
+ & MIP+CNN & 18.39 & \textbf{27.98} & $-1.18$ [$-2.53$, $-0.43$] & \textbf{27.33} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{results-original-timeline.pdf}
+\caption{Full-table 16-bit unseen FPR and query latency over optimization time for the original split (sampling seed 0), following \cite{stoian2025}. FPR uses all 280 unseen queries; latency uses a fixed 20-query subset and is normalized to its unfiltered timing pass. MIP times include data preparation and model building. The horizontal CNN baseline starts when standalone training finishes. The red segment connects the final MIP partition to its MIP+CNN refinement.}
+\label{fig:neural-budget}
+\end{figure}
+
+\begin{table}[tb]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\caption{Three-split averages of full-table 4-bit FPR (\%). The workload, contrasts, and ranges follow Table~\ref{tab:neural-results}.}
+\label{tab:fpr-four}
+\begin{tabular}{@{}llrrlr@{}}
+\toprule
+Dataset & Method & Seen & Unseen & $\Delta$ vs.\ RR [range] & Combined \\
+\midrule
+IMDb & Round robin & 87.52 & 88.79 & \textemdash & 88.70 \\
+ & MIP (300\,s cap) & 33.65 & 49.07 & $-39.71$ [$-42.03$, $-37.97$] & 48.03 \\
+ & CNN from scratch & \textbf{33.26} & \textbf{48.19} & $-40.59$ [$-42.08$, $-37.92$] & \textbf{47.18} \\
+ & MIP+CNN & 36.20 & 49.74 & $-39.05$ [$-40.97$, $-37.70$] & 48.82 \\
+\addlinespace
+Wikipedia & Round robin & 92.01 & 92.49 & \textemdash & 92.46 \\
+ & MIP (300\,s cap) & \textbf{46.56} & \textbf{65.25} & $-27.25$ [$-29.79$, $-22.57$] & \textbf{63.97} \\
+ & CNN from scratch & 55.23 & 73.37 & $-19.12$ [$-24.00$, $-13.52$] & 72.13 \\
+ & MIP+CNN & 52.67 & 71.79 & $-20.70$ [$-22.61$, $-18.97$] & 70.50 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[tb]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\caption{Three-split averages of full-table 8-bit FPR (\%). The workload, contrasts, and ranges follow Table~\ref{tab:neural-results}.}
+\label{tab:fpr-eight}
+\begin{tabular}{@{}llrrlr@{}}
+\toprule
+Dataset & Method & Seen & Unseen & $\Delta$ vs.\ RR [range] & Combined \\
+\midrule
+IMDb & Round robin & 45.41 & 49.07 & \textemdash & 48.82 \\
+ & MIP (300\,s cap) & \textbf{13.97} & 34.06 & $-15.00$ [$-17.02$, $-11.03$] & 32.70 \\
+ & CNN from scratch & 19.27 & 34.46 & $-14.61$ [$-17.28$, $-12.50$] & 33.43 \\
+ & MIP+CNN & 18.67 & \textbf{33.11} & $-15.96$ [$-17.30$, $-15.04$] & \textbf{32.13} \\
+\addlinespace
+Wikipedia & Round robin & 62.41 & 65.18 & \textemdash & 64.99 \\
+ & MIP (300\,s cap) & \textbf{26.62} & \textbf{46.52} & $-18.66$ [$-22.47$, $-15.54$] & \textbf{45.17} \\
+ & CNN from scratch & 36.93 & 51.16 & $-14.02$ [$-23.06$, $-4.24$] & 50.19 \\
+ & MIP+CNN & 33.63 & 51.09 & $-14.09$ [$-20.12$, $-8.42$] & 49.90 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{results-4bit-timeline.pdf}
+\caption{Full-table 4-bit unseen FPR and normalized query latency for the original split (sampling seed 0). The MIP traces and their refinements were rerun with one CPU thread on a Ryzen~9 5900HS. The tables use the previously saved single-thread endpoints. Latency is shown only for partitions with a matching measurement on the original timing host. Latency uses the same single-thread protocol as Figure~\ref{fig:neural-budget}.}
+\label{fig:four-bit-timeline}
+\end{figure}
+
+\begin{figure}[tb]
+\centering
+\includegraphics[width=\linewidth]{results-8bit-timeline.pdf}
+\caption{Full-table 8-bit unseen FPR and normalized query latency for the original split (sampling seed 0). The MIP traces, refinements, and available latency measurements follow Figure~\ref{fig:four-bit-timeline}. Wikipedia latency uses one timed execution per query without a separate warm-up; IMDb uses three timed executions after warm-up.}
+\label{fig:eight-bit-timeline}
+\end{figure}
+
+\clearpage
+\begin{thebibliography}{1}
+\bibitem{stoian2025}
+M. Stoian, J. Th\"urauf, A. Zimmerer, A. van Renen, and A. Kipf.
+\newblock Instance-Optimized String Fingerprints.
+\newblock arXiv:2507.10391, 2025.
+\end{thebibliography}
+
+\end{document}

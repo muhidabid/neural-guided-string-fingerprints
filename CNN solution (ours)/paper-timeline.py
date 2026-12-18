@@ -2,7 +2,6 @@
 """Plot the paper's IMDb and Wikipedia benchmarks from fresh or archived MIP traces."""
 import argparse
 from bisect import bisect_right
-from concurrent.futures import ThreadPoolExecutor
 import csv
 from hashlib import sha256
 from importlib import import_module
@@ -13,6 +12,7 @@ from time import perf_counter_ns
 
 import duckdb
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
 import numpy as np
 import pandas as pd
 import torch
@@ -52,44 +52,24 @@ def workload(dataset, bits=BITS):
     # Two unseen queries per original n-gram length, selected without looking at outcomes.
     timed = [i for size in range(1, 11) for i in rng.sample(
         [j for j, q in enumerate(queries) if len(q) == size and q not in training], 2)]
-    return {'source': str(source.relative_to(fpr.ROOT)), 'source_sha256': sha256(source.read_bytes()).hexdigest(),
-            'configuration': frozen['configuration'], 'words_in_optimization': rows,
+    config = frozen['configuration']
+    config['gurobi_parameter']['threads'] = 1
+    return {'source': source.relative_to(fpr.ROOT).as_posix(), 'source_sha256': sha256(source.read_bytes().replace(b'\r\n', b'\n')).hexdigest(),
+            'configuration': config, 'words_in_optimization': rows,
             'patterns_in_optimization': seen, 'queries': queries, 'timed_indices': timed}
 
 
 def solve(output, dataset, spec):
     path = output / f'{dataset}-mip.json'
     if path.exists():
-        return a.read_json(path)
+        saved = a.read_json(path)
+        if saved['threads'] != 1 or saved['time_limit_seconds'] != MIP_SECONDS or 'trace' not in saved:
+            raise ValueError(f'Incompatible MIP trace in {path}')
+        return saved
     config = spec['configuration']
-    if config['number_of_bins'] != BITS or config['gurobi_parameter']['timelimit'] != MIP_SECONDS:
+    if config['gurobi_parameter']['timelimit'] != MIP_SECONDS:
         raise ValueError(f'Unexpected MIP configuration for {dataset}')
-    record = mip.solve_workload(spec, 1, f'{dataset} {BITS}-bit timeline', keep_trace=True)
-    a.save_json(path, record)
-    return record
-
-
-def archived_mip(output, dataset, spec):
-    path = output / f'{dataset}-mip.json'
-    if path.exists():
-        return a.read_json(path)
-    frozen = a.read_json(fpr.ROOT / spec['source'])
-    timing = frozen['timing']
-    incumbents = frozen['intermediate_solutions_time_partition']
-    time_point, partition, objective = incumbents[-1]
-    params = spec['configuration']['gurobi_parameter']
-    record = {
-        'source': spec['source'],
-        'threads': params['threads'],
-        'time_limit_seconds': params['timelimit'],
-        'status': frozen['gurobi_status'],
-        'objective': objective,
-        'gap': frozen['final_optimality_gap'],
-        'incumbent_seconds': time_point,
-        'partition': partition,
-        'trace': {'setup_seconds': timing['time_compute_data'] + timing['time_building_model'],
-                  'solver_seconds': timing['gurobi_solution_time'], 'incumbents': incumbents},
-    }
+    record = mip.solve_workload(spec, 1, f"{dataset} {config['number_of_bins']}-bit timeline", keep_trace=True)
     a.save_json(path, record)
     return record
 
@@ -155,7 +135,7 @@ def fingerprints(chunks, byte_mapping, out):
         raise ValueError('Incomplete fingerprint column')
 
 
-def query_rates(masks, wanted, positives, *, bits=BITS):
+def query_counts(masks, wanted, positives, *, bits=BITS):
     accepted = np.bincount(masks, minlength=1 << bits)
     for bit in range(bits):
         pairs = accepted.reshape(-1, 2, 1 << bit)
@@ -163,8 +143,7 @@ def query_rates(masks, wanted, positives, *, bits=BITS):
     fp = accepted[wanted] - positives
     if (fp < 0).any():
         raise ValueError('Fingerprint rejected a true match')
-    negatives = len(masks) - positives
-    return np.divide(fp, negatives, out=np.zeros(len(wanted)), where=negatives != 0)
+    return fp
 
 
 def time_query(con, sql, args, expected, *, single_pass=False):
@@ -195,13 +174,16 @@ def time_fingerprint(con, masks, cases, rng, *, single_pass=False):
     return elapsed
 
 
-def summarize(rates, seen):
+def summarize(counts, seen, negatives):
     unseen = ~seen
-    baseline = rates[MIP][unseen]
-    return {name: {'seen': float(rate[seen].mean()), 'unseen': float(rate[unseen].mean()),
-                   'combined': float(rate.mean()), 'query_fpr': rate.tolist(),
-                   'diff_mip_ci': list(fpr.paired_interval(rate[unseen] - baseline)) if name != MIP else [0.] * 3}
-            for name, rate in rates.items()}
+    baseline = counts[MIP][unseen]
+    return {name: {'seen': fpr.pooled(fp[seen], negatives[seen]),
+                   'unseen': fpr.pooled(fp[unseen], negatives[unseen]),
+                   'combined': fpr.pooled(fp, negatives),
+                   'query_fpr': np.divide(fp, negatives, out=np.zeros(len(fp)), where=negatives != 0).tolist(),
+                   'diff_mip_ci': list(fpr.paired_interval(fp[unseen] - baseline, negatives[unseen]))
+                   if name != MIP else [0.] * 3}
+            for name, fp in counts.items()}
 
 
 def round_robin(bits):
@@ -209,7 +191,7 @@ def round_robin(bits):
     return {c: byte_mapping[ord(c)] for c in a.ALPHABET}
 
 
-def measure(con, dataset, spec, methods, points, *, single_pass=False):
+def measure(con, dataset, spec, methods, points, *, single_pass=False, cached=None):
     rows = fpr.select_words(con, dataset, 'table')
     queries, timed = spec['queries'], spec['timed_indices']
     bits = spec['configuration']['number_of_bins']
@@ -221,7 +203,8 @@ def measure(con, dataset, spec, methods, points, *, single_pass=False):
     con.execute('SET threads=1')
     chunks = encode_titles(con)
     masks = np.empty(rows, dtype=np.uint16)
-    raw_ms = [time_query(con, RAW_SQL, [f'%{queries[i]}%'], positives[i], single_pass=single_pass) for i in timed]
+    raw_ms = (cached['unfiltered_ms'] if cached else
+              [time_query(con, RAW_SQL, [f'%{queries[i]}%'], positives[i], single_pass=single_pass) for i in timed])
     key = a.fingerprint_key
     timed_keys = {key(partition) for _, _, partition in points}
     partitions = {key(p): p for _, _, p in points}
@@ -229,30 +212,48 @@ def measure(con, dataset, spec, methods, points, *, single_pass=False):
     order = list(partitions)
     rng = random.Random(42)
     rng.shuffle(order)
-    rates, latencies = {}, {}
+    counts, latencies = {}, {}
+    if cached:
+        for point, (name, seconds, partition) in zip(cached['timeline'], points, strict=True):
+            if (point['method'], point['seconds']) != (name, seconds):
+                raise ValueError('Cached timeline differs from the solver trace')
+            if point['latency_ms'] is not None:
+                latencies[key(partition)] = point['latency_ms']
     for n, k in enumerate(order, 1):
         byte_mapping = {ord(c): bit for c, bit in partitions[k].items()}
         fingerprints(chunks, byte_mapping, masks)
         wanted = [fpr.build_fingerprint(q, byte_mapping) for q in queries]
-        rates[k] = query_rates(masks, wanted, positives, bits=bits)
+        counts[k] = query_counts(masks, wanted, positives, bits=bits)
         if k in timed_keys:
-            cases = [(f'%{queries[i]}%', wanted[i], positives[i]) for i in timed]
-            latencies[k] = time_fingerprint(con, masks, cases, rng, single_pass=single_pass)
+            if k in latencies:
+                rng.shuffle(list(range(len(timed))))
+            else:
+                cases = [(f'%{queries[i]}%', wanted[i], positives[i]) for i in timed]
+                latencies[k] = time_fingerprint(con, masks, cases, rng, single_pass=single_pass)
         print(f'{dataset}: scored partition {n}/{len(order)}', flush=True)
-    summary = summarize({name: rates[key(p)] for name, p in methods.items()}, seen)
-    timeline = [{'method': name, 'seconds': t, 'unseen': float(rates[key(p)][~seen].mean()),
+    negatives = rows - positives
+    summary = summarize({name: counts[key(p)] for name, p in methods.items()}, seen, negatives)
+    timeline = [{'method': name, 'seconds': t, 'unseen': fpr.pooled(counts[key(p)][~seen], negatives[~seen]),
                  'latency_ms': latencies[key(p)]} for name, t, p in points]
-    return {'rows': rows, 'summary': summary, 'unfiltered_ms': raw_ms, 'timeline': timeline,
+    if cached:
+        for point, old in zip(timeline, cached['timeline']):
+            if 'unfiltered_ms' in old:
+                point['unfiltered_ms'] = old['unfiltered_ms']
+    return {'rows': rows, 'negatives': negatives.tolist(), 'summary': summary, 'unfiltered_ms': raw_ms, 'timeline': timeline,
             'latency_single_pass': single_pass}
 
 
-def evaluate(output, dataset, spec, record, *, single_pass=False):
+def evaluate(output, dataset, spec, record, *, single_pass=False, complete_latency=False):
     path = output / f'{dataset}-scores.json'
+    cached = None
     if path.exists():
         cached = a.read_json(path)
+        if 'negatives' not in cached:
+            raise ValueError(f'Legacy query-mean scores in {path}')
         if cached.get('latency_single_pass', False) != single_pass:
             raise ValueError(f'Latency protocol differs from {path}; choose another output directory')
-        return cached
+        if not complete_latency or all(point['latency_ms'] is not None for point in cached['timeline']):
+            return cached
     initial = mapping(record['partition'])
     fits = fit_cnns(output, dataset, spec, initial)
     methods = {RR: round_robin(spec['configuration']['number_of_bins']), MIP: initial,
@@ -265,7 +266,7 @@ def evaluate(output, dataset, spec, record, *, single_pass=False):
     points.sort(key=lambda point: point[1])
     print(f'{dataset}: timing {len(spec["timed_indices"])} unseen queries at {len(points)} checkpoints', flush=True)
     with duckdb.connect(str(fpr.ROOT / 'dbs' / f'{dataset}.duckdb'), read_only=True, config={'threads': 1}) as con:
-        result = measure(con, dataset, spec, methods, points, single_pass=single_pass)
+        result = measure(con, dataset, spec, methods, points, single_pass=single_pass, cached=cached)
     a.save_json(path, result)
     return result
 
@@ -280,11 +281,13 @@ def write_fpr(path, results, specs):
             summary = result['summary']
             spec = specs[dataset]
             unseen = ~np.isin(spec['queries'], spec['patterns_in_optimization'])
+            negatives = np.asarray(result['negatives'])[unseen]
             rr_rates = np.asarray(summary[RR]['query_fpr'])[unseen]
             for name in METHODS:
                 s = summary[name]
                 vs_rr = ((None, None, None) if name == RR
-                         else fpr.paired_interval(np.asarray(s['query_fpr'])[unseen] - rr_rates))
+                         else fpr.paired_interval(np.rint((np.asarray(s['query_fpr'])[unseen] - rr_rates)
+                                                          * negatives).astype(np.int64), negatives))
                 writer.writerow((dataset, name, result['rows'], s['seen'], s['unseen'], s['combined'],
                                  *s['diff_mip_ci'], *vs_rr))
 
@@ -306,38 +309,47 @@ def score_smaller_widths(output, mip_dir, specs):
         variants = {b: {RR: round_robin(b), MIP: models[MIP], CNN: models['CNN'], HYBRID: models[HYBRID]}
                     for b, models in original.items()}
         with duckdb.connect(str(fpr.ROOT / 'dbs' / f'{dataset}.duckdb'), read_only=True, config={'threads': 4}) as con:
-            rates = a.score_partitions(con, dataset, queries,
+            counts, negatives = a.score_partitions(con, dataset, queries,
                                        (p for methods in variants.values() for p in methods.values()))
             rows, = con.execute('SELECT count(*) FROM words').fetchone()
         for bits, methods in variants.items():
-            scored = {'rows': rows, 'summary': summarize({name: rates[a.fingerprint_key(p)]
-                                                         for name, p in methods.items()}, seen)}
+            scored = {'rows': rows, 'negatives': negatives.tolist(),
+                      'summary': summarize({name: counts[a.fingerprint_key(p)] for name, p in methods.items()},
+                                           seen, negatives)}
             a.save_json(output / f'{dataset}-{bits}bit-scores.json', scored)
             results[bits][dataset] = scored
     for bits, scored in results.items():
         write_fpr(output / f'fpr-{bits}bit.csv', scored, specs)
 
 
-def plot(path, results, endpoints=None):
+def plot(path, results, endpoints=None, panels=None):
     plt.switch_backend('Agg')
-    fig, axes = plt.subplots(2, 2, figsize=(5.0, 3.15), sharex='col', layout='constrained')
+    plt.rcParams['font.family'] = 'Times New Roman'
+    panels = panels or [(dataset, {'imdb': 'IMDb', 'wikipedia': 'Wikipedia'}[dataset], results.get(dataset))
+                        for dataset in fpr.DATASETS]
+    font_scale = 1.5 if len(panels) == 3 else 1
+    fig, axes = plt.subplots(2, len(panels), figsize=(2.5 * len(panels), 4.2 if len(panels) == 3 else 3.15),
+                             sharex='col', layout='constrained', squeeze=False)
     right_edge = 316
-    for dataset, (top, bottom) in zip(fpr.DATASETS, axes.T):
-        top.set_title({'imdb': 'IMDb', 'wikipedia': 'Wikipedia'}[dataset], fontsize=10)
-        if dataset not in results:
+    for (dataset, title, result), (top, bottom) in zip(panels, axes.T):
+        top.set_title(title, fontsize=10 * font_scale)
+        top.set_ylim(0, 100)
+        bottom.set_ylim(0.6, 1.2)
+        top.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f'{value:g}%'))
+        bottom.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f'{value:.1f}×'))
+        if result is None:
             fprs = [100 * endpoints[dataset][method] for method in (RR, CNN, MIP, HYBRID)]
             top.plot([2, 3], fprs[2:], color='#b22222', linewidth=1)
             for x, (value, color, marker) in enumerate(zip(fprs, ('.35', '#007f60', '#0072b2', '#b22222'),
                                                            ('_', '_', 'o', 'D'))):
                 top.plot(x, value, color=color, marker=marker, markersize=5)
             top.set(xticks=range(4), xticklabels=['RR', 'CNN', 'MIP', 'MIP+CNN'])
-            top.tick_params(labelsize=8, labelbottom=True)
+            top.tick_params(labelsize=8 * font_scale, labelbottom=True)
             top.grid(axis='y', alpha=.22)
             bottom.set_axis_off()
             bottom.text(.5, .5, 'No saved latency timeline', transform=bottom.transAxes,
-                        ha='center', va='center', fontsize=8)
+                        ha='center', va='center', fontsize=8 * font_scale)
             continue
-        result = results[dataset]
         rr, = [p for p in result['timeline'] if p['method'] == RR]
         cnn, = [p for p in result['timeline'] if p['method'] == CNN]
         hybrid, = [p for p in result['timeline'] if p['method'] == HYBRID]
@@ -346,6 +358,8 @@ def plot(path, results, endpoints=None):
         unfiltered = np.mean(result['unfiltered_ms'])
 
         def latency(point):
+            if point['latency_ms'] is None:
+                return np.nan
             reference = np.mean(point['unfiltered_ms']) if 'unfiltered_ms' in point else unfiltered
             return np.mean(point['latency_ms']) / reference
 
@@ -359,17 +373,20 @@ def plot(path, results, endpoints=None):
             ax.plot([final['seconds'], hybrid['seconds']], [value(final), value(hybrid)],
                     color='#b22222', marker='D', markevery=[1], markersize=4, linewidth=1, label=HYBRID)
             ax.grid(axis='y', alpha=.22)
-            ax.tick_params(labelsize=8)
+            ax.tick_params(labelsize=8 * font_scale)
         bottom.set(xlabel='Optimization time (s)', xticks=[0, 100, 200, 300])
-        bottom.xaxis.label.set_size(8)
+        bottom.xaxis.label.set_size(8 * font_scale)
         bottom.set_xlim(-4, right_edge)
-    axes[0, 0].set_ylabel('Unseen FPR (%)', fontsize=8)
-    axes[1, 0].set_ylabel('Latency / unfiltered', fontsize=8)
+    if len(panels) == 3:
+        for ax in axes[:, 1:].flat:
+            ax.tick_params(labelleft=False)
+    axes[0, 0].set_ylabel('Unseen FPR (%)', fontsize=8 * font_scale)
+    axes[1, 0].set_ylabel('Latency / unfiltered', fontsize=8 * font_scale)
     for ax in axes[0]:
         handles, labels = ax.get_legend_handles_labels()
         if handles:
             fig.legend(handles, labels, loc='outside upper center', ncols=4,
-                       columnspacing=1.2, fontsize=8, frameon=False)
+                       columnspacing=1.2, fontsize=8 * font_scale, frameon=False)
             break
     fig.savefig(path)
     plt.close(fig)
@@ -386,9 +403,11 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--smaller-mip-dir', type=Path, help='Score the 4- and 8-bit tables from saved MIP fits only')
     modes.add_argument('--archived-bits', type=int, choices=(4, 8),
-                       help='Plot the original split using archived MIP snapshots at this bit width')
+                       help='Plot the original split using single-thread MIP snapshots at this bit width')
     modes.add_argument('--saved-fpr', type=Path,
                        help='Plot cached timelines only, using this CSV for datasets with final FPR only')
+    parser.add_argument('--complete-latency-on-original-host', action='store_true',
+                        help='Fill missing cached timings only when running on the original timing host')
     parser.add_argument('--single-pass-latency', choices=fpr.DATASETS, action='append', default=[],
                         help='Time each query once without a separate warm-up for this dataset')
     args = parser.parse_args()
@@ -411,19 +430,15 @@ def main():
     manifest = {'bits': bits, 'mip_seconds': MIP_SECONDS, 'cnn_steps': CNN_STEPS, 'cnn_seed': CNN_SEED,
                 'snapshot_budgets': list(BUDGETS), 'datasets': specs}
     if args.archived_bits:
-        manifest['mip_source'] = 'archive'
+        manifest['mip_source'] = 'single-thread'
     path = args.output / 'workload.json'
     if path.exists() and a.read_json(path) != manifest:
         raise ValueError('Workload changed; choose another output directory')
     a.save_json(path, manifest)
-    if args.archived_bits:
-        solved = {d: archived_mip(args.output, d, spec) for d, spec in specs.items()}
-    else:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = {dataset: pool.submit(solve, args.output, dataset, spec) for dataset, spec in specs.items()}
-            solved = {dataset: job.result() for dataset, job in jobs.items()}
+    solved = {d: solve(args.output, d, spec) for d, spec in specs.items()}
     # Time each dataset in isolation, after the solver jobs are done.
-    emit(args.output, {d: evaluate(args.output, d, spec, solved[d], single_pass=d in args.single_pass_latency)
+    emit(args.output, {d: evaluate(args.output, d, spec, solved[d], single_pass=d in args.single_pass_latency,
+                                   complete_latency=args.complete_latency_on_original_host)
                        for d, spec in specs.items()}, specs)
 
 

@@ -33,6 +33,8 @@ def load_methods(dataset, widths, mip_dir, cnn_seconds=None):
     queries = lines(ROOT / 'queries/hyper-job' / f'{name}-queries.txt')
     split = None
     methods = {}
+    if mip_dir is None:
+        mip_dir = ROOT / 'results/paper-fpr-rerun'
     for bits in widths:
         idx = start + BITS.index(bits)
         path = ROOT / 'results' / name / f'results_config_{name}_{idx}-words-{name}-block-0-{name}-queries.json'
@@ -44,14 +46,12 @@ def load_methods(dataset, widths, mip_dir, cnn_seconds=None):
                 or len(seen) != 20 or sum(flags) != 20 or (split is not None and flags != split)):
             raise ValueError(f'Unexpected workload split in {path}')
         split = flags
-        if mip_dir is None:
-            partition = result['intermediate_solutions_time_partition'][-1][1]
-        else:
-            fresh_path = mip_dir / f'{dataset}-{bits}.json'
-            fresh = json.loads(fresh_path.read_text(encoding='utf-8'))
-            if fresh['source'] != str(path.relative_to(ROOT)):
-                raise ValueError(f'MIP result belongs to a different workload: {fresh_path}')
-            partition = fresh['partition']
+        fresh_path = mip_dir / f'{dataset}-{bits}.json'
+        fresh = json.loads(fresh_path.read_text(encoding='utf-8'))
+        if (Path(fresh['source']) != path.relative_to(ROOT) or fresh['threads'] != 1
+                or fresh['time_limit_seconds'] != result['configuration']['gurobi_parameter']['timelimit']):
+            raise ValueError(f'MIP workload or solver settings differ: {fresh_path}')
+        partition = fresh['partition']
         mip = {char: int(bit) for bit, chars in partition.items() for char in chars}
         alphabet = sorted(string.printable)
         if sorted(mip) != alphabet or set(map(int, partition)) != set(range(bits)):
@@ -108,23 +108,35 @@ def accepted_counts(con, mapping, bits):
     return accepted, fingerprint
 
 
-def query_rates(con, queries, positives, rows, mapping, bits):
+def query_counts(con, queries, positives, rows, mapping, bits):
     accepted, fingerprint = accepted_counts(con, mapping, bits)
     # Every literal substring match necessarily passes the fingerprint filter.
     false_positives = accepted[[fingerprint(q) for q in queries]] - positives
-    negatives = rows - positives
-    return np.divide(false_positives, negatives, out=np.zeros(len(queries)), where=negatives != 0)
+    if (false_positives < 0).any():
+        raise ValueError('Fingerprint rejected a true match')
+    return false_positives
 
 
-def paired_interval(differences):
-    """Mean and percentile 95% CI from resampling paired query differences."""
+def pooled(counts, negatives):
+    total = negatives.sum()
+    return counts.sum() / total if total else math.inf
+
+
+def paired_interval(differences, negatives=None):
+    """Resample paired queries (FP differences and negatives), or equally weighted splits."""
     rng = np.random.default_rng(42)
     boot = np.empty(50_000)
     for batch in boot.reshape(-1, 1000):
         indices = rng.integers(len(differences), size=(len(batch), len(differences)))
-        batch[:] = differences[indices].mean(axis=1)
-    low, high = np.percentile(boot, (2.5, 97.5))
-    return differences.mean(), low, high
+        if negatives is None:
+            batch[:] = differences[indices].mean(axis=1)
+        else:
+            den = negatives[indices].sum(axis=1)
+            batch[:] = np.divide(differences[indices].sum(axis=1), den,
+                                 out=np.full(len(batch), np.nan), where=den != 0)
+    low, high = np.nanpercentile(boot, (2.5, 97.5))
+    estimate = differences.mean() if negatives is None else pooled(differences, negatives)
+    return estimate, low, high
 
 
 def evaluate(con, dataset, scope, queries, seen, methods):
@@ -133,22 +145,24 @@ def evaluate(con, dataset, scope, queries, seen, methods):
         raise ValueError('Expected literal infix queries, not LIKE wildcard patterns')
     positives = np.array([con.execute('SELECT count(*) FROM words WHERE contains(word, ?)', [q]).fetchone()[0]
                           for q in queries])
+    negatives = rows - positives
     unseen = ~seen
     for bits, variants in methods.items():
         mip = variants['MIP']
-        mip_rates = query_rates(con, queries, positives, rows, mip, bits)
-        mip_unseen = mip_rates[unseen]
+        mip_counts = query_counts(con, queries, positives, rows, mip, bits)
+        mip_unseen = mip_counts[unseen]
         # Avoid refingerprinting if the warm-started CNN retained the incumbent.
-        rates_by_partition = {tuple(sorted(mip.items())): mip_rates}
+        counts_by_partition = {tuple(sorted(mip.items())): mip_counts}
         for method, mapping in variants.items():
             key = tuple(sorted(mapping.items()))
-            if key not in rates_by_partition:
-                rates_by_partition[key] = query_rates(con, queries, positives, rows, mapping, bits)
-            rates = rates_by_partition[key]
-            unseen_rates = rates[unseen]
-            comparison = ((0.0, 0.0, 0.0) if rates is mip_rates
-                          else paired_interval(unseen_rates - mip_unseen))
-            yield (dataset, scope, rows, bits, method, rates[seen].mean(), unseen_rates.mean(), rates.mean(),
+            if key not in counts_by_partition:
+                counts_by_partition[key] = query_counts(con, queries, positives, rows, mapping, bits)
+            counts = counts_by_partition[key]
+            unseen_counts = counts[unseen]
+            comparison = ((0.0, 0.0, 0.0) if counts is mip_counts
+                          else paired_interval(unseen_counts - mip_unseen, negatives[unseen]))
+            yield (dataset, scope, rows, bits, method, pooled(counts[seen], negatives[seen]),
+                   pooled(unseen_counts, negatives[unseen]), pooled(counts, negatives),
                    *comparison)
 
 

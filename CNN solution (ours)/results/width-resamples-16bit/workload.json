@@ -554,7 +554,7 @@
           "file_path_words": "../words/title-title-block-0.txt",
           "fix_partition": false,
           "gurobi_parameter": {
-            "threads": 48,
+            "threads": 1,
             "timelimit": 300.0
           },
           "max_diff_bins": null,
@@ -1117,7 +1117,7 @@
           "file_path_words": "../words/wikipedia-title-block-0.txt",
           "fix_partition": false,
           "gurobi_parameter": {
-            "threads": 20,
+            "threads": 1,
             "timelimit": 300.0
           },
           "max_diff_bins": null,

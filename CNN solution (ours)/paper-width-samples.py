@@ -64,6 +64,7 @@ def make_plan(widths=WIDTHS):
             if (config['number_of_bins'] != bits or config['gurobi_parameter']['timelimit'] != timeline.MIP_SECONDS
                     or any(frozen[key] != spec[key] for key in splits['0'])):
                 raise ValueError(f'Unexpected original {dataset} {bits}-bit MIP input')
+            config['gurobi_parameter']['threads'] = 1
             configurations[str(bits)] = config
         datasets[dataset] = {'queries': queries, 'splits': splits, 'configurations': configurations}
     return {'widths': list(widths), 'sample_seeds': list(SEEDS), 'mip_seconds': timeline.MIP_SECONDS,
@@ -107,6 +108,8 @@ def score(output, dataset, spec, models):
         path = output / f'{dataset}-{bits}bit-s{seed}-scores.json'
         if path.exists():
             results[case] = a.read_json(path)
+            if 'negatives' not in results[case]:
+                raise ValueError(f'Legacy query-mean scores in {path}')
         else:
             pending[case] = path
     if not pending:
@@ -115,7 +118,7 @@ def score(output, dataset, spec, models):
     # The 300 queries are unchanged, so RR's per-query FPR never needs to be rescored.
     queries = spec['queries']
     with duckdb.connect(str(fpr.ROOT / 'dbs' / f'{dataset}.duckdb'), read_only=True, config={'threads': 4}) as con:
-        rates = a.score_partitions(con, dataset, queries,
+        counts, negatives = a.score_partitions(con, dataset, queries,
                                    (fit['mapping'] for case in pending for fit in models[case].values()))
         rows, = con.execute('SELECT count(*) FROM words').fetchone()
     for (bits, seed), path in pending.items():
@@ -124,9 +127,10 @@ def score(output, dataset, spec, models):
         if original['rows'] != rows:
             raise ValueError(f'Title count changed for {dataset}')
         seen = np.isin(queries, spec['splits'][str(seed)]['patterns_in_optimization'])
-        per_method = {RR: np.asarray(original['summary'][RR]['query_fpr']),
-                      **{name: rates[a.fingerprint_key(fit['mapping'])] for name, fit in variants.items()}}
-        result = {'rows': rows, 'summary': timeline.summarize(per_method, seen)}
+        per_method = {RR: np.rint(np.asarray(original['summary'][RR]['query_fpr']) * negatives).astype(np.int64),
+                      **{name: counts[a.fingerprint_key(fit['mapping'])] for name, fit in variants.items()}}
+        result = {'rows': rows, 'negatives': negatives.tolist(),
+                  'summary': timeline.summarize(per_method, seen, negatives)}
         a.save_json(path, result)
         results[bits, seed] = result
     return results
@@ -179,6 +183,8 @@ def latex_rows(rows):
 def replay_paper(output):
     template = fpr.ROOT / 'paper' / 'tables-and-figures.tex'
     tex = template.read_text(encoding='utf-8')
+    imdb_panels = []
+    imdb_rows = []
     for bits, label, plot_name, timeline_dir in (
         (16, 'tab:neural-results', 'results-original-timeline.pdf', BASE),
         (4, 'tab:fpr-four', 'results-4bit-timeline.pdf', BASE.with_name('paper-timeline-4bit')),
@@ -187,12 +193,23 @@ def replay_paper(output):
         source = BASE.with_name('width-resamples-16bit' if bits == 16 else 'width-resamples')
         rows = list(average_rows(source, bits))
         write_averages(output, bits, rows)
+        imdb_rows.extend((bits, *row) for row in rows if row[0] == 'imdb')
+        imdb_panels.append((bits, a.read_json(timeline_dir / 'imdb-scores.json')))
         label_pos = tex.index(r'\label{' + label + '}')
         start = tex.index('\\midrule\n', label_pos) + len('\\midrule\n')
         end = tex.index(r'\bottomrule', start)
         tex = tex[:start] + latex_rows(rows) + tex[end:]
         timeline.plot(output / plot_name, {d: a.read_json(timeline_dir / f'{d}-scores.json')
                                            for d in fpr.DATASETS})
+    imdb_panels.sort()
+    imdb_rows.sort(key=lambda row: (row[0], METHODS.index(row[2])))
+    with (output / 'fpr-imdb-all-bits.csv').open('w', encoding='utf-8', newline='') as stream:
+        writer = csv.writer(stream, lineterminator='\n')
+        writer.writerow(('bits', 'dataset', 'method', *METRICS, 'mean_unseen_delta_vs_rr',
+                         'min_unseen_delta_vs_rr', 'max_unseen_delta_vs_rr'))
+        writer.writerows(imdb_rows)
+    timeline.plot(output / 'results-imdb-all-bits-timeline.pdf', {},
+                  panels=[('imdb', '', result) for bits, result in imdb_panels])
     (output / template.name).write_text(tex, encoding='utf-8')
 
 
@@ -204,7 +221,7 @@ def main():
                        help='width to evaluate (repeatable; default: 4 and 8)')
     modes.add_argument('--replay-paper', action='store_true',
                        help='Rebuild the published tables and timelines from the recorded measurements')
-    parser.add_argument('--jobs', type=mip.positive_int, default=4, help='concurrent single-thread MIP solves')
+    parser.add_argument('--jobs', type=mip.positive_int, choices=(1,), default=1, help='serial single-thread MIP solves')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.replay_paper:

@@ -68,7 +68,7 @@
 \maketitle
 
 \begin{abstract}
-String fingerprints accelerate infix predicates by using fixed-width bitmasks to filter out strings that cannot contain the query. A partition optimized for an observed workload need not minimize errors on unseen queries. We introduce an offline neural refinement method combining character embeddings, convolution, context pooling and a differentiable collision objective. The resulting fingerprints preserve the absence of false negatives without neural inference during query execution. Across three training splits at 16 bits, refinement lowers mean unseen-query false-positive rates relative to MIP by 1.80 percentage points on IMDb and 1.61 on Wikipedia. It improves on MIP in two of three splits on each dataset.
+String fingerprints accelerate infix predicates by using fixed-width bitmasks to filter out strings that cannot contain the query. A partition optimized for an observed workload need not minimize errors on unseen queries. We introduce an offline neural refinement method combining character embeddings, convolution, context pooling and a differentiable collision objective. The resulting fingerprints preserve the absence of false negatives without neural inference during query execution. Across three training splits at 16 bits, refinement lowers mean unseen-query false-positive rates relative to MIP by 1.66 percentage points on IMDb and 1.23 on Wikipedia. It improves on MIP in two of three splits on each dataset.
 \end{abstract}
 \begin{keywords}
 String fingerprints \and Substring search \and Neural optimization \and Workload generalization \and Mixed-integer programming
@@ -353,7 +353,8 @@ From the initial partition $h_0$ and all candidates, we retain the partition $h^
 
 \section{Evaluation}
 \subsection{Experimental Setup}
-We evaluate 4-, 8-, and 16-bit fingerprints on the ASCII-filtered title columns of IMDb JOB \cite{leis2015job} (2{,}373{,}237 rows) and the English Wikipedia title snapshot of November~1, 2026 (17{,}801{,}740 rows). The alphabet is Python's 100-character \texttt{string.printable}. Each dataset has a fixed pool of 300 literal infix queries. For each sampling seed (0, 1, and 2), we draw 50 titles from the first 65{,}536-row block and 20 seen queries, holding out the other 280 queries. All learned methods and bit widths share the same training inputs within each split. We score each partition on the full title table in DuckDB 1.3.0.
+We evaluate 4-, 8-, and 16-bit fingerprints on the ASCII-filtered title columns of IMDb JOB \cite{leis2015job} (2{,}373{,}237 rows) and the English Wikipedia title snapshot of November~1, 2026 (17{,}801{,}740 rows). The alphabet is Python's 100-character \texttt{string.printable}. Each dataset has a fixed pool of 300 literal infix queries. For each sampling seed (0, 1, and 2), we draw 50 titles from the first 65{,}536-row block and 20 seen queries, holding out the other 280 queries. All learned methods and bit widths share the same training inputs within each split. We score each partition on the full title table in DuckDB 1.3.0. Within each split, we divide total false positives by total
+negative query--row pairs. Paired query bootstrap resamples recompute the FPR difference using the sampled counts.
 
 Round robin \cite{stoian2025} assigns each byte to its value modulo the bit width without training. MIP uses Gurobi 12.0.1 with one solver thread and a 300-second limit. CNN from scratch uses no initial partition; MIP+CNN starts from the final MIP incumbent. Both CNN variants use 300 Adam steps, $\beta=2.0$, and initialization seed~7 on a single CPU thread. On the original 16-bit split (sampling seed 0), MIP proved optimality on the IMDb training sample and stopped at the limit on Wikipedia with a 4.50\% training-objective gap. Refinement on that split adds 1.74\,s on IMDb and 2.09\,s on Wikipedia, excluding scoring.
 
@@ -362,26 +363,26 @@ Round robin \cite{stoian2025} assigns each byte to its value modulo the bit widt
 \begin{table}[tb]
 \centering\small
 \setlength{\tabcolsep}{4pt}
-\caption{Three-split averages of full-table 16-bit FPR (\%), giving each query equal weight within its split and each split equal weight. Combined includes all 300 queries. $\Delta$ is the mean unseen FPR difference from round robin in percentage points; brackets show the observed split range, not a confidence interval. Bold marks the lowest mean FPR per dataset and query group.}
+\caption{Three-split averages of full-table 16-bit FPR (\%), pooling false positives and negatives within each split and weighting the three splits equally. Combined includes all 300 queries. $\Delta$ is the mean unseen FPR difference from round robin in percentage points; brackets show the observed split range, not a confidence interval. Bold marks the lowest mean FPR per dataset and query group.}
 \label{tab:neural-results}
 \begin{tabular}{@{}llrrlr@{}}
 \toprule
 Dataset & Method & Seen & Unseen & $\Delta$ vs.\ RR [range] & Combined \\
 \midrule
-IMDb & Round robin      & 20.26 & 22.40 & \textemdash & 22.25 \\
-     & MIP (300\,s cap) & \textbf{7.04} & 21.10 & $-1.30$ [$-4.72$, $+0.77$] & 20.16 \\
-     & CNN from scratch & 11.14 & 20.03 & $-2.36$ [$-4.04$, $-0.24$] & 19.44 \\
-     & MIP+CNN          & 11.22 & \textbf{19.30} & $-3.10$ [$-3.93$, $-1.91$] & \textbf{18.76} \\
+IMDb & Round robin & 19.89 & 21.87 & \textemdash & 21.73 \\
+ & MIP (300\,s cap) & \textbf{7.04} & 20.73 & $-1.14$ [$-4.51$, $+0.74$] & 19.81 \\
+ & CNN from scratch & 11.17 & 19.85 & $-2.02$ [$-3.69$, $+0.06$] & 19.26 \\
+ & MIP+CNN & 11.18 & \textbf{19.07} & $-2.80$ [$-3.71$, $-1.62$] & \textbf{18.54} \\
 \addlinespace
-Wikipedia & Round robin      & 27.66 & 29.63 & \textemdash & 29.50 \\
-          & MIP (300\,s cap) & \textbf{18.35} & 30.25 & $+0.62$ [$-1.61$, $+4.77$] & 29.45 \\
-          & CNN from scratch & 37.29 & 45.98 & $+16.35$ [$+3.74$, $+35.67$] & 45.40 \\
-          & MIP+CNN          & 18.63 & \textbf{28.63} & $-1.00$ [$-2.61$, $-0.19$] & \textbf{27.97} \\
+Wikipedia & Round robin & 27.82 & 29.17 & \textemdash & 29.07 \\
+ & MIP (300\,s cap) & \textbf{18.09} & 29.22 & $+0.05$ [$-2.05$, $+3.89$] & 28.47 \\
+ & CNN from scratch & 37.56 & 45.26 & $+16.10$ [$+3.56$, $+35.03$] & 44.74 \\
+ & MIP+CNN & 18.39 & \textbf{27.98} & $-1.18$ [$-2.53$, $-0.43$] & \textbf{27.33} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-At 16 bits, MIP+CNN has the lowest mean unseen and combined FPR on both datasets (Table~\ref{tab:neural-results}). It has lower unseen FPR than round robin in all three splits on both datasets. In a direct comparison with MIP, refinement lowers mean unseen FPR by 1.80 percentage points on IMDb and 1.61 on Wikipedia, improving two of three splits on each. Within individual splits, paired query-level 95\% intervals favor refinement over MIP in two IMDb splits and one Wikipedia split. MIP retains the lowest mean seen FPR.
+At 16 bits, MIP+CNN has the lowest mean unseen and combined FPR on both datasets (Table~\ref{tab:neural-results}). It has lower unseen FPR than round robin in all three splits on both datasets. In a direct comparison with MIP, refinement lowers mean unseen FPR by 1.66 percentage points on IMDb and 1.23 on Wikipedia, improving two of three splits on each. Within individual splits, paired query-level 95\% intervals favor refinement over MIP in two IMDb splits and one Wikipedia split. MIP retains the lowest mean seen FPR.
 
 \paragraph{Query latency.}
 Figure~\ref{fig:neural-budget} shows the original split only. We time the same 20 unseen queries per partition, two per query length, on one thread of an Intel Core i7-3770 with 19\,GiB usable RAM (Fedora Linux 44). The query uses a precomputed fingerprint mask to gate exact \texttt{LIKE} verification. We average per-query medians of three timed executions after one warm-up, excluding fingerprint construction. Compared with round robin, refinement reduces latency by 6.3\,ms on IMDb (paired 95\% CI: 2.4--10.6\,ms lower) and 24.5\,ms on Wikipedia (1.5--52.6\,ms lower). Neither latency interval against MIP excludes zero.
@@ -405,15 +406,15 @@ At 4 and 8 bits, all three learned methods lower unseen FPR relative to round ro
 \toprule
 Dataset & Method & Seen & Unseen & $\Delta$ vs.\ RR [range] & Combined \\
 \midrule
-IMDb & Round robin      & 87.60 & 88.93 & \textemdash & 88.84 \\
-     & MIP (300\,s cap) & 33.84 & 49.18 & $-39.75$ [$-42.07$, $-38.09$] & 48.15 \\
-     & CNN from scratch & \textbf{33.33} & \textbf{48.28} & $-40.64$ [$-42.19$, $-37.88$] & \textbf{47.29} \\
-     & MIP+CNN          & 36.26 & 49.81 & $-39.11$ [$-41.11$, $-37.57$] & 48.91 \\
+IMDb & Round robin & 87.52 & 88.79 & \textemdash & 88.70 \\
+ & MIP (300\,s cap) & 33.65 & 49.07 & $-39.71$ [$-42.03$, $-37.97$] & 48.03 \\
+ & CNN from scratch & \textbf{33.26} & \textbf{48.19} & $-40.59$ [$-42.08$, $-37.92$] & \textbf{47.18} \\
+ & MIP+CNN & 36.20 & 49.74 & $-39.05$ [$-40.97$, $-37.70$] & 48.82 \\
 \addlinespace
-Wikipedia & Round robin      & 91.98 & 92.54 & \textemdash & 92.50 \\
-          & MIP (300\,s cap) & \textbf{47.28} & \textbf{66.27} & $-26.27$ [$-28.60$, $-21.75$] & \textbf{65.00} \\
-          & CNN from scratch & 55.81 & 74.01 & $-18.53$ [$-23.27$, $-13.18$] & 72.79 \\
-          & MIP+CNN          & 53.25 & 72.58 & $-19.96$ [$-21.89$, $-18.22$] & 71.29 \\
+Wikipedia & Round robin & 92.01 & 92.49 & \textemdash & 92.46 \\
+ & MIP (300\,s cap) & \textbf{46.56} & \textbf{65.25} & $-27.25$ [$-29.79$, $-22.57$] & \textbf{63.97} \\
+ & CNN from scratch & 55.23 & 73.37 & $-19.12$ [$-24.00$, $-13.52$] & 72.13 \\
+ & MIP+CNN & 52.67 & 71.79 & $-20.70$ [$-22.61$, $-18.97$] & 70.50 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -427,15 +428,15 @@ Wikipedia & Round robin      & 91.98 & 92.54 & \textemdash & 92.50 \\
 \toprule
 Dataset & Method & Seen & Unseen & $\Delta$ vs.\ RR [range] & Combined \\
 \midrule
-IMDb & Round robin      & 45.76 & 49.58 & \textemdash & 49.32 \\
-     & MIP (300\,s cap) & \textbf{14.06} & 34.45 & $-15.13$ [$-17.22$, $-10.98$] & 33.09 \\
-     & CNN from scratch & 19.26 & 34.64 & $-14.93$ [$-17.58$, $-12.83$] & 33.62 \\
-     & MIP+CNN          & 18.77 & \textbf{33.32} & $-16.26$ [$-17.54$, $-15.40$] & \textbf{32.35} \\
+IMDb & Round robin & 45.41 & 49.07 & \textemdash & 48.82 \\
+ & MIP (300\,s cap) & \textbf{13.97} & 34.06 & $-15.00$ [$-17.02$, $-11.03$] & 32.70 \\
+ & CNN from scratch & 19.27 & 34.46 & $-14.61$ [$-17.28$, $-12.50$] & 33.43 \\
+ & MIP+CNN & 18.67 & \textbf{33.11} & $-15.96$ [$-17.30$, $-15.04$] & \textbf{32.13} \\
 \addlinespace
-Wikipedia & Round robin      & 62.26 & 65.36 & \textemdash & 65.16 \\
-          & MIP (300\,s cap) & \textbf{27.70} & \textbf{47.71} & $-17.65$ [$-21.32$, $-14.58$] & \textbf{46.38} \\
-          & CNN from scratch & 37.72 & 52.05 & $-13.31$ [$-22.25$, $-3.91$] & 51.10 \\
-          & MIP+CNN          & 34.51 & 52.03 & $-13.33$ [$-19.34$, $-8.02$] & 50.87 \\
+Wikipedia & Round robin & 62.41 & 65.18 & \textemdash & 64.99 \\
+ & MIP (300\,s cap) & \textbf{26.62} & \textbf{46.52} & $-18.66$ [$-22.47$, $-15.54$] & \textbf{45.17} \\
+ & CNN from scratch & 36.93 & 51.16 & $-14.02$ [$-23.06$, $-4.24$] & 50.19 \\
+ & MIP+CNN & 33.63 & 51.09 & $-14.09$ [$-20.12$, $-8.42$] & 49.90 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -443,14 +444,14 @@ Wikipedia & Round robin      & 62.26 & 65.36 & \textemdash & 65.16 \\
 \begin{figure}[tb]
 \centering
 \includegraphics[width=\linewidth]{results-4bit-timeline.pdf}
-\caption{Full-table 4-bit unseen FPR and normalized query latency for the original split (sampling seed 0). The MIP curves use archived runs with solver thread caps of 48 for IMDb and 20 for Wikipedia. Latency uses the same single-thread protocol as Figure~\ref{fig:neural-budget}.}
+\caption{Full-table 4-bit unseen FPR and normalized query latency for the original split (sampling seed 0). The MIP traces and their refinements were rerun with one CPU thread on a Ryzen~9 5900HS. The tables use the previously saved single-thread endpoints. Latency is shown only for partitions with a matching measurement on the original timing host. Latency uses the same single-thread protocol as Figure~\ref{fig:neural-budget}.}
 \label{fig:four-bit-timeline}
 \end{figure}
 
 \begin{figure}[tb]
 \centering
 \includegraphics[width=\linewidth]{results-8bit-timeline.pdf}
-\caption{Full-table 8-bit unseen FPR and normalized query latency for the original split (sampling seed 0). The MIP curves use archived runs, as in Figure~\ref{fig:four-bit-timeline}. Wikipedia latency uses one timed execution per query without a separate warm-up; IMDb uses three timed executions after warm-up.}
+\caption{Full-table 8-bit unseen FPR and normalized query latency for the original split (sampling seed 0). The MIP traces, refinements, and available latency measurements follow Figure~\ref{fig:four-bit-timeline}. Wikipedia latency uses one timed execution per query without a separate warm-up; IMDb uses three timed executions after warm-up.}
 \label{fig:eight-bit-timeline}
 \end{figure}
 

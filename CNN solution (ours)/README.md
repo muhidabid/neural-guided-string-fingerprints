@@ -21,3 +21,23 @@
    pdflatex -interaction=nonstopmode -halt-on-error tables-and-figures.tex
    pdflatex -interaction=nonstopmode -halt-on-error tables-and-figures.tex
    ```
+
+The three-split tables use saved single-thread MIP endpoints. The 4- and 8-bit figures use
+separate single-thread seed-0 traces. Missing latency points in those figures require measurements
+on the original timing host. On that host, run the following commands serially with the verified
+datasets and no other benchmark jobs running:
+
+```sh
+python paper-timeline.py results/paper-timeline-4bit --archived-bits 4 --complete-latency-on-original-host
+python paper-timeline.py results/paper-timeline-8bit --archived-bits 8 --single-pass-latency wikipedia --complete-latency-on-original-host
+python paper-width-samples.py reproduced --replay-paper
+```
+
+The raw optimizer archives under `results/title-title` and `results/wikipedia-title`, their
+historical comparisons under `results/nn-comparison` and `results/wikipedia-fpr`, and the legacy
+`paper/results-timeline.pdf` are retained for provenance. The paper reproduction uses the
+single-thread results and figures described above.
+
+Blank FPR cells in the auxiliary `results/paper-fpr-rerun` CSVs mark historical partitions
+whose archived scores could not be reproduced. The three-split tables and timelines use
+separately verified scores.

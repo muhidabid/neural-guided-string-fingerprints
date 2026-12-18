@@ -51,6 +51,7 @@ def make_plan():
         name = f'{table}-title'
         source = fpr.ROOT / 'results' / name / f'results_config_{name}_{first + 2}-words-{name}-block-0-{name}-queries.json'
         config = ablation.read_json(source)['configuration']
+        config['gurobi_parameter']['threads'] = 1
         pool = fpr.lines(fpr.ROOT / 'queries/hyper-job' / f'{name}-queries.txt')
         with connect(dataset) as con:
             if dataset == 'imdb':
@@ -117,8 +118,8 @@ def results(dataset, models, extended, queries):
     original = (mapping for model in models.values() for mapping in
                 chain([model['mip_mapping']], (fit['mapping'] for fit in model['refinements'].values())))
     with connect(dataset) as con:
-        rates = ablation.score_partitions(con, dataset, queries, chain(original, longer.values()))
-    means = {key: values.mean() for key, values in rates.items()}
+        fps, negatives = ablation.score_partitions(con, dataset, queries, chain(original, longer.values()))
+    means = {key: fpr.pooled(counts, negatives) for key, counts in fps.items()}
     key = ablation.fingerprint_key
     folds, extended_folds = [], []
     for sample_seed, model in sorted(models.items()):
@@ -171,7 +172,7 @@ def save_comparison(output, suffix, folds, summaries):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--jobs', type=mip.positive_int, default=1)
+    parser.add_argument('--jobs', type=mip.positive_int, choices=(1,), default=1)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     path = args.output / 'workload.json'
