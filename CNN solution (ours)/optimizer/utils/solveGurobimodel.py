@@ -37,11 +37,11 @@ class SolveGurobiModel:
         logger = logging.getLogger("gurobi")
         log_buffer = io.StringIO()
 
+        parameters = self._config["gurobi_parameter"]
         with redirect_stdout(log_buffer):
-            self._model.setParam("Threads", self._config["gurobi_parameter"]["threads"])
-            self._model.setParam(
-                "TimeLimit", self._config["gurobi_parameter"]["timelimit"]
-            )
+            self._model.setParam("Threads", parameters["threads"])
+            self._model.setParam("TimeLimit", parameters["timelimit"])
+            self._model.setParam("Seed", parameters.get("seed", 0))
 
             if self._config["store_intermediate_solutions"]:
                 self._model.optimize(self.my_callback)

@@ -1,7 +1,4 @@
-#!/usr/bin/env python3
-"""Rerun the original MIP on the paper's frozen training workloads."""
-import argparse
-from concurrent.futures import ThreadPoolExecutor
+"""Run the original MIP on a frozen training workload."""
 import json
 from pathlib import Path
 import subprocess
@@ -14,9 +11,9 @@ ROOT = Path(__file__).resolve().parent
 OPTIMIZER = ROOT / 'optimizer'
 
 
-def solve_workload(frozen, threads, label, *, keep_trace=False):
-    config = {**frozen['configuration'], 'gurobi_parameter': {**frozen['configuration']['gurobi_parameter'],
-                                                             'threads': threads}}
+def solve_workload(frozen, label):
+    config = dict(frozen['configuration'])
+    threads = config['gurobi_parameter']['threads']
     with TemporaryDirectory(prefix='paper-mip-') as temp:
         work = Path(temp)
         for kind, field in [('words', 'words_in_optimization'), ('patterns', 'patterns_in_optimization')]:
@@ -46,6 +43,7 @@ def solve_workload(frozen, threads, label, *, keep_trace=False):
         record = {
             'gurobi_version': '.'.join(map(str, gurobipy.gurobi.version())),
             'threads': threads,
+            'seed': config['gurobi_parameter'].get('seed', 0),
             'time_limit_seconds': config['gurobi_parameter']['timelimit'],
             'status': result['gurobi_status'],
             'objective': objective,
@@ -53,49 +51,11 @@ def solve_workload(frozen, threads, label, *, keep_trace=False):
             'incumbent_seconds': time_point,
             'partition': partition,
         }
-        if keep_trace:
-            timing = result['timing']
-            record['trace'] = {
-                'setup_seconds': timing['time_compute_data'] + timing['time_building_model'],
-                'solver_seconds': timing['gurobi_solution_time'],
-                'incumbents': incumbents,
-            }
+        timing = result['timing']
+        record['trace'] = {
+            'setup_seconds': timing['time_compute_data'] + timing['time_building_model'],
+            'solver_seconds': timing['gurobi_solution_time'],
+            'incumbents': incumbents,
+        }
         print(f'{label}: objective={objective:g}, gap={record["gap"]:.2%}', flush=True)
         return record
-
-
-def solve(dataset, bits, source, output_dir, threads):
-    frozen = json.loads(source.read_text(encoding='utf-8'))
-    record = solve_workload(frozen, threads, f'{dataset} {bits}-bit')
-    path = output_dir / f'{dataset}-{bits}.json'
-    path.write_text(json.dumps({'source': str(source.relative_to(ROOT)), **record}, indent=2) + '\n',
-                    encoding='utf-8')
-
-
-def positive_int(value):
-    value = int(value)
-    if value < 1:
-        raise argparse.ArgumentTypeError('expected a positive integer')
-    return value
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('output_dir', type=Path)
-    parser.add_argument('--threads', type=positive_int, default=1, help='Gurobi threads per solve (default: 1)')
-    parser.add_argument('--jobs', type=positive_int, default=1, help='concurrent solver processes (default: 1)')
-    args = parser.parse_args()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    cases = []
-    for dataset, name, start in [('imdb', 'title-title', 0), ('wikipedia', 'wikipedia-title', 4)]:
-        for idx, bits in enumerate((4, 8, 16), start):
-            source = ROOT / 'results' / name / f'results_config_{name}_{idx}-words-{name}-block-0-{name}-queries.json'
-            if not (args.output_dir / f'{dataset}-{bits}.json').exists():
-                cases.append((dataset, bits, source))
-    with ThreadPoolExecutor(max_workers=args.jobs) as executor:
-        for future in [executor.submit(solve, *case, args.output_dir, args.threads) for case in cases]:
-            future.result()
-
-
-if __name__ == '__main__':
-    main()
