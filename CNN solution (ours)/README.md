@@ -1,6 +1,6 @@
 # Reproduce the paper’s tables and figures
 
-1. From `og-string-fingerprints/` on Linux x86-64 with Python 3.12 and TeX Live:
+1. From `CNN solution (ours)/` on Linux x86-64 with Python 3.12 and TeX Live:
 
    ```sh
    python3.12 -m venv .venv
@@ -22,16 +22,14 @@
    pdflatex -interaction=nonstopmode -halt-on-error tables-and-figures.tex
    ```
 
-The three-split tables use saved single-thread MIP endpoints. The 4- and 8-bit figures use
-separate single-thread seed-0 traces. Missing latency points in those figures require measurements
-on the original timing host. On that host, run the following commands serially with the verified
-datasets and no other benchmark jobs running:
+The three-split tables use saved single-thread MIP endpoints. The timelines use
+separate single-thread seed-0 traces. The 4- and 8-bit latency panels were measured
+on the Ryzen 9 5900HS Windows host. The 16-bit panel retains its Fedora i7-3770
+measurements. All latency measurements use one DuckDB thread and each panel is
+normalized to its own host's unfiltered baseline.
 
-```sh
-python paper-timeline.py results/paper-timeline-4bit --archived-bits 4 --complete-latency-on-original-host
-python paper-timeline.py results/paper-timeline-8bit --archived-bits 8 --single-pass-latency wikipedia --complete-latency-on-original-host
-python paper-width-samples.py reproduced --replay-paper
-```
+The separate four-thread experiment in `results/paper-experiment/` is archived
+for provenance. The paper replay reads the single-thread results instead.
 
 The raw optimizer archives under `results/title-title` and `results/wikipedia-title`, their
 historical comparisons under `results/nn-comparison` and `results/wikipedia-fpr`, and the legacy
